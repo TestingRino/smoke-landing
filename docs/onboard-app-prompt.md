@@ -88,7 +88,7 @@ EXPOSE 8080
 This image listens on 8080 as a non-root user. Build `dist/` in an earlier stage if needed.
 
 ### 3. Health endpoint
-- [ ] Expose a cheap `GET` route that returns 200 **without authentication and without touching the database or external APIs**, e.g. `/healthz` returning `ok`. If adding a route isn't appropriate, use a public page that always loads, such as `/`.
+- [ ] Expose a cheap `GET` route that returns 200 **without authentication and without touching the database or external APIs**, e.g. `/health` returning `ok`. Don't use a path ending in `z` (such as `/healthz`): Cloud Run reserves those and answers them with its own 404 before the request reaches the app. If adding a route isn't appropriate, use a public page that always loads, such as `/`.
 - [ ] Put its path in `.smoke.yml` as `health_path`.
 
 ### 4. Configuration and secrets
@@ -104,7 +104,7 @@ This image listens on 8080 as a non-root user. Build `dist/` in an earlier stage
 Write it with only the fields that differ from the defaults:
 ```yaml
 port: 8080              # default 8080
-health_path: /healthz   # default "/"
+health_path: /health   # default "/"
 memory: 512Mi           # default 512Mi; raise only if needed (e.g. 1Gi)
 cpu: 1
 max_instances: 1        # capped at 3

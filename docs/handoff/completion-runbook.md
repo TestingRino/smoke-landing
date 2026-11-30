@@ -123,7 +123,7 @@ Use a tiny, known app so failures point at the pipeline, not the app.
 const http = require("http");
 const port = process.env.PORT || 8080;
 http.createServer((req, res) => {
-  if (req.url === "/healthz") { res.writeHead(200); return res.end("ok"); }
+  if (req.url === "/health") { res.writeHead(200); return res.end("ok"); }
   // Proves the secret arrived at runtime without ever printing it.
   const has = process.env.GREETING ? "secret present" : "no secret";
   res.writeHead(200, { "Content-Type": "text/plain" });
@@ -154,14 +154,14 @@ CMD ["node", "server.js"]
 `.smoke.yml`
 ```yaml
 port: 8080
-health_path: /healthz
+health_path: /health
 max_instances: 1
 ```
 
 ### 4.2 Pass path: gate → staging
 
 - [ ] Start it in GitHub → smoke-landing → **Actions → smoke-deploy → Run workflow**, repo `smoke-hello`. (Or in Cloud Shell: `bin/smokectl deploy smoke-hello`.)
-- [ ] Expect: job **DevSecOps gate** ✅ with the gate table all `ok`, then **Staging (Cloud Run)** ✅ with "Smoke check GET /healthz → HTTP 200" and a ZAP line, then **Report status to app repo** ✅.
+- [ ] Expect: job **DevSecOps gate** ✅ with the gate table all `ok`, then **Staging (Cloud Run)** ✅ with "Smoke check GET /health → HTTP 200" and a ZAP line, then **Report status to app repo** ✅.
 - [ ] The `smoke-hello` commit shows the status **"Staging live: https://smoke-smoke-hello-….run.app; ready for release"**.
 - [ ] Open that URL. Expect `smoke-hello: no secret`.
 - [ ] DefectDojo (tunnel open, http://localhost:8088): product **smoke-hello** with tests `gitleaks`, `semgrep`, `trivy-fs`, `trivy-image`, `zap-staging`.
