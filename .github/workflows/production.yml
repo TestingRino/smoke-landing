@@ -1,0 +1,49 @@
+name: smoke-production
+run-name: "production: ${{ inputs.repo }} @ ${{ inputs.commit }} by ${{ github.actor }}"
+
+# Human-triggered: deploy a RELEASED image (smokectl release) to the production project, where the app
+# keeps live data. Fails closed unless the exact digest carries a verified release attestation.
+# Runs on the self-hosted runner, like every other smoke-landing job.
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "App repository name (under the configured OWNER)"
+        required: true
+        type: string
+      commit:
+        description: "Released commit SHA (full or short)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: production-${{ inputs.repo }}
+  cancel-in-progress: false
+
+jobs:
+  production:
+    name: Production (Cloud Run)
+    runs-on: [self-hosted, devsecops-gate]
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      REPO: ${{ inputs.repo }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load config
+        run: grep -E '^[A-Z_]+=' smoke.config.env | sed -E 's/"//g; s/\s+#.*$//' >> "$GITHUB_ENV"
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOYER_SA }}
+      - name: Verify release, wire secrets, deploy, smoke check
+        id: deploy
+        run: scripts/prod-deploy.sh

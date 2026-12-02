@@ -13,3 +13,8 @@ shared_secrets:         # opt in to shared keys (smoke-shared-<KEY> in Secret Ma
 env:                    # NON-secret config only. Secrets: `smokectl secret set <repo> KEY`, never here.
   NODE_ENV: production
   LOG_LEVEL: info
+production:             # only for apps deployed to PROD_PROJECT (smokectl prod-deploy); see README "Production"
+  cloudsql: true        # mount the production Cloud SQL socket (DATABASE_URL from gcp/prod-database.sh)
+  min_instances: 0
+  env:                  # production env vars. The top-level env above is NOT used in production.
+    NODE_ENV: production

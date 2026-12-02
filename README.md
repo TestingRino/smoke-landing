@@ -161,6 +161,7 @@ smokectl status                              # live staging apps + URLs
 smokectl secret set my-app STRIPE_KEY        # add/rotate (hidden input). --shared KEY for shared ones
 smokectl secret list my-app                  # names only, never values
 smokectl release my-app <sha> "why"          # promote a commit that passed staging
+smokectl prod-deploy my-app <sha>           # deploy a released commit to production (live data)
 smokectl releases [my-app]                   # what's released + the exact boundary reference
 smokectl grant-secrets <email>               # can add/rotate secrets, can't read them
 smokectl grant-dojo <email>                  # DefectDojo access via IAP (port 8088 only, no SSH)
@@ -200,6 +201,53 @@ gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
 ~/cosign verify --key keys/smoke-landing-signing.pub --insecure-ignore-tlog=true <boundary-reference>
 ```
 Expect `The following checks were performed…` and a JSON line containing the same `sha256:` digest.
+
+## Production (live data)
+
+Staging is public, seeded with test data and torn down after `TTL_DAYS` idle, so it must never hold real data.
+An app that people use for real gets a **production** copy in a **separate project** (`PROD_PROJECT`):
+
+```
+ commit ─▶ gate ─▶ staging (testingrino-smoke, test data) ─▶ smokectl release ─▶ smokectl prod-deploy ─▶ production (PROD_PROJECT, live data)
+```
+
+- **Only released images.** `production.yml` deploys `smoke-release/<app>@sha256:…` by digest and refuses any commit
+  without a verified release attestation, so production always runs exactly what passed the gate and staging.
+- **Own data, secrets and identity.** Each app has its own database on one Cloud SQL PostgreSQL instance (daily
+  backups, 7-day point-in-time recovery, deletion protection), its own secrets `prod-<app>-<KEY>` in `PROD_PROJECT`,
+  and its own runtime identity (`pr-…`). Nothing is shared with staging.
+- **Production settings only.** Env vars come solely from the `production:` block of the app's `.smoke.yml`, so
+  staging settings (demo data, test mail domains) never reach live data:
+  ```yaml
+  production:
+    cloudsql: true          # mount the Cloud SQL socket (DATABASE_URL from gcp/prod-database.sh)
+    min_instances: 0
+    env:
+      DIGEST_TIMEZONE: America/Chicago
+  ```
+- **Never torn down** by the janitor (it only looks at the smoke project). Rollback = `prod-deploy` an earlier released commit.
+- **No DAST** against production: the same digest passed it in staging.
+
+**Set up once** (Cloud Shell, as an owner of both projects). Create the project first (`gcloud projects create <id>`
+and link billing), then:
+```bash
+./gcp/bootstrap-prod.sh <prod-project-id> us-central1
+```
+Put the three `PROD_*` lines it prints into `smoke.config.env` and commit them.
+
+**Per app:**
+```bash
+./gcp/prod-database.sh <app>                                    # its database + the DATABASE_URL secret
+bin/smokectl prod-secret set <app> KEY                          # any other production secrets
+bin/smokectl release <app> <sha> "why"                          # if that commit isn't released yet
+bin/smokectl prod-deploy <app> <sha>                            # deploy; the run summary shows the URL
+./gcp/cron.sh <prod-project-id> us-central1 <app>-cron https://<prod-url>/<cron-path> prod-<app>-CRON_TOKEN
+```
+`cron.sh` creates a Cloud Scheduler job for apps that need background work while scaled to zero (it works for
+staging too, and does not depend on GitHub Actions minutes). `bin/smokectl prod-status` lists what is live.
+
+Cost: Cloud SQL `db-f1-micro` with 10 GB ≈ $10-12/month for all prod apps together; Cloud Run, Secret Manager and
+Scheduler cost pennies at this scale.
 
 ## DefectDojo (findings tracker)
 
