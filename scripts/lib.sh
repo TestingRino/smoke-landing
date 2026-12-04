@@ -55,6 +55,16 @@ image_remote()   { echo "$(ar_host)/${GCP_PROJECT}/${AR_REPO}/$(slug "$1")"; }  
 release_remote() { echo "$(ar_host)/${GCP_PROJECT}/${RELEASE_REPO}/$(slug "$1")"; }  # promoted only; the boundary reads this
 secret_name() { echo "smoke-$(slug "$1")-$2"; }
 
+# Production (PROD_PROJECT): its own service, runtime identity and secrets per app. -----------
+prod_svc_name() { local s; s="$(slug "$1")"; s="${s:0:49}"; echo "${s%-}"; }
+prod_sa_id() {   # same shape as runtime_sa_id, different prefix: staging and production never share an identity
+  local s h; s="$(slug "$1")"; s="${s:0:18}"; s="${s%-}"
+  h="$(printf '%s' "$1" | sha256sum | cut -c1-6)"
+  echo "pr-${s}-${h}"
+}
+prod_sa_email() { echo "$(prod_sa_id "$1")@${PROD_PROJECT}.iam.gserviceaccount.com"; }
+prod_secret_name() { echo "prod-$(slug "$1")-$2"; }
+
 # App config (.smoke.yml, as compact JSON in $APP_CONFIG) ----------------------
 cfg() { jq -r --arg k "$1" --arg d "$2" '(.[$k] // $d) | tostring' <<< "${APP_CONFIG:-{\}}"; }
 

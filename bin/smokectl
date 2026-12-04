@@ -25,6 +25,11 @@ Release (staging -> release registry the boundary pulls from)
   release  <repo> <sha> "<why>"  promote a commit that passed staging (verified, signed, recorded)
   releases [repo]                released images + the exact boundary reference (@sha256:...)
 
+Production (PROD_PROJECT: live data, released images only, never torn down; see README "Production")
+  prod-deploy <repo> <sha>       deploy a RELEASED commit to production (also how you roll back)
+  prod-status                    production apps, their commit and URL
+  prod-secret set|list|rm ...    like 'secret', for production (prod-<app>-<KEY> in PROD_PROJECT)
+
 Secrets (Google Secret Manager; values are typed hidden and never printed)
   secret set  <repo> KEY         add/replace an app secret (env var KEY in staging)
   secret set  --shared KEY       add/replace a shared secret (apps opt in via .smoke.yml shared_secrets)
@@ -42,9 +47,15 @@ EOF
 }
 
 valid_key()  { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "$1" != PORT && "$1" != K_* ]] || die "KEY must be an env var name (not PORT or K_*): '$1'"; }
+# Secret scope: staging (default) or production (prod-secret). Same naming scheme, different prefix and project.
+SPFX=smoke; SPROJ="$GCP_PROJECT"; STARGET=staging
+prod_scope() {
+  [[ -n "${PROD_PROJECT:-}" ]] || die "PROD_PROJECT is empty in smoke.config.env: set production up first (gcp/bootstrap-prod.sh)"
+  SPFX=prod; SPROJ="$PROD_PROJECT"; STARGET=production; G=(--project "$PROD_PROJECT" --quiet)
+}
 secret_ref() {   # <repo>|--shared KEY -> sets SNAME SLABELS
-  if [[ "$1" == --shared ]]; then SNAME="smoke-shared-$2"; SLABELS="managed-by=smoke-landing,smoke-shared=true"
-  else validate_repo "$1"; SNAME="$(secret_name "$1" "$2")"; SLABELS="managed-by=smoke-landing,smoke-app=$(label_val "$1")"; fi
+  if [[ "$1" == --shared ]]; then SNAME="$SPFX-shared-$2"; SLABELS="managed-by=smoke-landing,$SPFX-shared=true"
+  else validate_repo "$1"; SNAME="$SPFX-$(slug "$1")-$2"; SLABELS="managed-by=smoke-landing,$SPFX-app=$(label_val "$1")"; fi
 }
 
 secret_cmd() {
@@ -65,13 +76,14 @@ secret_cmd() {
         gcloud secrets create "$SNAME" "${G[@]}" --replication-policy automatic --labels "$SLABELS" >/dev/null
       printf '%s' "$val" | gcloud secrets versions add "$SNAME" "${G[@]}" --data-file=- >/dev/null
       unset val
-      echo "Saved $SNAME. It reaches staging on the next deploy$([[ "$who" == --shared ]] && echo " of apps listing $key under shared_secrets in .smoke.yml" || echo ": smokectl deploy $who")."
+      local again_cmd="smokectl deploy $who"; [[ $SPFX == prod ]] && again_cmd="smokectl prod-deploy $who <released sha>"
+      echo "Saved $SNAME. It reaches $STARGET on the next deploy$([[ "$who" == --shared ]] && echo " of apps listing $key under shared_secrets in .smoke.yml" || echo ": $again_cmd")."
       ;;
     list)
       local who="${1:?repo or --shared}" filter
-      if [[ "$who" == --shared ]]; then filter="labels.smoke-shared=true"; else validate_repo "$who"; filter="labels.smoke-app=$(label_val "$who")"; fi
+      if [[ "$who" == --shared ]]; then filter="labels.$SPFX-shared=true"; else validate_repo "$who"; filter="labels.$SPFX-app=$(label_val "$who")"; fi
       gcloud secrets list "${G[@]}" --filter "$filter" --format "table(name.basename():label=SECRET, createTime.date(tz=LOCAL):label=CREATED)"
-      echo "(Values are never shown. Version history: gcloud secrets versions list <SECRET> --project $GCP_PROJECT)"
+      echo "(Values are never shown. Version history: gcloud secrets versions list <SECRET> --project $SPROJ)"
       ;;
     rm)
       local who="${1:?repo}" key="${2:?KEY}"; valid_key "$key"; secret_ref "$who" "$key"
@@ -103,6 +115,16 @@ case "$cmd" in
       --format="table[no-heading](package.basename():label=APP, tags.list():label=COMMIT, createTime.date(tz=LOCAL):label=RELEASED, format('{0}@{1}', package, version):label=BOUNDARY_REFERENCE)" ;;
 
   secret) secret_cmd "$@" ;;
+  prod-secret) prod_scope; secret_cmd "$@" ;;
+  prod-deploy)
+    [[ -n "${PROD_PROJECT:-}" ]] || die "PROD_PROJECT is empty in smoke.config.env: set production up first (gcp/bootstrap-prod.sh)"
+    gh workflow run production.yml -R "$CTRL" -f repo="${1:?repo}" -f commit="${2:?released commit sha}" \
+      && echo "dispatched; watch: gh run watch -R $CTRL   (refused unless that commit was released: smokectl releases $1)" ;;
+  prod-status)
+    [[ -n "${PROD_PROJECT:-}" ]] || die "PROD_PROJECT is empty in smoke.config.env"
+    gcloud run services list --project "$PROD_PROJECT" --quiet --region "$PROD_REGION" \
+      --filter="metadata.labels.managed-by=smoke-landing-prod" \
+      --format="table(metadata.name, metadata.labels.commit, status.url, metadata.labels.deployed-at.date(tz=LOCAL))" ;;
   grant-secrets)
     gcloud projects add-iam-policy-binding "$GCP_PROJECT" --quiet --member "user:${1:?email}" \
       --role "projects/$GCP_PROJECT/roles/smokeSecretWriter" --condition=None >/dev/null
