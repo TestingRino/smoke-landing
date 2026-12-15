@@ -1,0 +1,15 @@
+# AIDeployFramework (TestingRino/AIDeployFramework): synthetic test fixtures in git history.
+# None of these is a live credential. Gate issues: TestingRino/AIDeployFramework#10 to #15.
+# History is not rewritten (no force-push), so these fingerprints stay until reviewed here.
+
+# tests/tools/test_gitlab_lab_devsecops.py:17-19 are made-up GitLab tokens ("glpat-synthetic...")
+# for the lab GitLab tests; the lab instance is local and throwaway.
+540e43cf9b0cf3b116f085b9dfc0de564f9f1ab6:tests/tools/test_gitlab_lab_devsecops.py:gitlab-pat:17
+540e43cf9b0cf3b116f085b9dfc0de564f9f1ab6:tests/tools/test_gitlab_lab_devsecops.py:gitlab-pat:18
+540e43cf9b0cf3b116f085b9dfc0de564f9f1ab6:tests/tools/test_gitlab_lab_devsecops.py:gitlab-pat:19
+540e43cf9b0cf3b116f085b9dfc0de564f9f1ab6:tests/tools/test_gitlab_lab_devsecops.py:generic-api-key:18
+
+# tests/tools/test_config_diff.py:24 and devsecops/tests/test_config_diff.py:26 are a test hostname
+# string ("api: db01.corp.internal") that config_diff must flag; gitleaks reads "api:" as a key name.
+c2b5e0ab15489104f026fcd697aa3b9b89a471d6:tests/tools/test_config_diff.py:generic-api-key:24
+b7b6f6cbd41426b27b949730366f21ea491084a8:devsecops/tests/test_config_diff.py:generic-api-key:26
