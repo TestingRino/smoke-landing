@@ -30,6 +30,7 @@ boundary team: [`boundary/README.md`](boundary/README.md)
 | Requirement | How |
 |---|---|
 | **Gate on a VM** | All builds and scans run on the VM's self-hosted runner. `policy/gate.env`: **every CRITICAL/HIGH blocks** (vulns fixed or not, SAST ERROR, misconfig, any secret). A scanner that crashes blocks. Exceptions live only in `policy/exceptions/<repo>/`, reviewed by PR, and are time-boxed (`exp:`). App-side ignore files are deleted and `nosemgrep` is off. |
+| **AI agent checks (agents only)** | Repos that contain an agent card (`kind: AgentCard`) also get the agent factory's checks: card validation, inventory, evaluation suites and a red team against each agent's scripted model, plus a scan for model files that run code when loaded. The checker is the factory at a commit pinned in `smoke.config.env`, never the app's own copy, and runs with no network. Other apps are unaffected. See [AI agent checks](#ai-agent-checks-agents-only). |
 | **Developers see what to fix** | One GitHub issue per blocking finding in the app repo, deduplicated by fingerprint and closed automatically when fixed. Secrets in **public** repos get one generic issue with no details. |
 | **Findings tracked over time** | DefectDojo on the VM: every run's findings per app, with history and triage. It never influences the gate. |
 | **Secrets outside the apps** | Google Secret Manager is the single source of truth (`smoke-<app>-<KEY>`, `smoke-shared-<KEY>`). Cloud Run injects them at runtime. Each app has its own runtime identity that can read only its own secrets. The pipeline never reads values. |
@@ -294,6 +295,33 @@ gcloud compute scp --recurse <timestamp> smoke-devsecops:~ --zone us-central1-a
 ```
 Replace live data only deliberately: `sudo /opt/defectdojo/restore.sh --in-place <dir>` (asks for confirmation, backs up first).
 
+## AI agent checks (agents only)
+
+`scripts/scan-ai.sh` runs after the source scans. It applies **only** when the repo contains an agent card
+(a YAML file whose top-level `kind:` is `AgentCard`); for every other app it writes `{"applies": false}` and
+stops. An app cannot opt out: `.smoke.yml` `agents: true` only makes "no card found" an error.
+
+| Step | What it does |
+|---|---|
+| Find agents | Every card must sit at `<factory root>/agents/<id>/card.yaml`. A card elsewhere blocks (the gate can't check it). Cards under `tests/` or `fixtures/` paths are test data: listed, not checked. |
+| Pinned checker | Fetches `AI_FACTORY_REPO` at `AI_FACTORY_COMMIT`. Its code, policy, schemas and red-team templates replace the app's copies; only agent content (cards, tools, skills, connectors, models, inventory) comes from the app. Dependencies install hash-checked. |
+| Run (no network) | Per factory root: `card validate`, `inventory check` (when the pinned factory has it); per agent: `eval run` and `redteam generate` + `run` against the agent's scripted model (`evals/fake-model.yaml`, `redteam/fake-model.yaml`). No endpoint, no keys, synthetic data. |
+| Classify | `scripts/ai_findings.py` → `reports/ai.json`, then `normalize.sh` adds them as `kind: ai`. |
+
+| Severity | Findings | Gate (`policy/gate.env`) |
+|---|---|---|
+| HIGH | invalid card (other than approvals), unregistered agent, missing or broken eval/red-team suite, a red-team case that errors, a check that crashed or did not run, a card outside the layout, a pickle-based model file (`.pkl .pt .pth .ckpt .joblib .dill`) | `MAX_AI_HIGH=0`: blocks |
+| MEDIUM | evaluation or red-team failures against the **scripted** model | `MAX_AI_MEDIUM=-1`: reported, not blocking (not release evidence; the real evaluation and red team run inside the boundary) |
+| LOW | cards waiting for human approvals | informational: people decide approvals, never the gate |
+
+The gate attestation's summary records `ai.applies`, the agents checked and the checker commit.
+Exceptions: `policy/exceptions/<repo>/ai-ignore`, one `<fp> exp:YYYY-MM-DD  # why` per line (the `fp` is in the
+gate issue). Lines without `exp:`, or past it, waive nothing.
+
+**Bumping the checker.** When agent repos adopt a newer card schema, cards the pinned factory does not
+understand fail as invalid (fail closed). Review the factory diff, then bump `AI_FACTORY_COMMIT` by PR.
+Set `AI_CHECKS_ENABLED=false` in `policy/gate.env` only by reviewed PR; it turns the checks off for every repo.
+
 ## Tuning the gate
 
 Edit `policy/gate.env` via PR. Defaults: **every CRITICAL and HIGH blocks** (vulns fixed or not, SAST ERROR,
@@ -319,6 +347,7 @@ See `policy/exceptions/README.md`.
 .github/workflows/poll.yml       every 30 min: new commits         teardown.yml manual teardown + TTL janitor
 scripts/                         pipeline steps (lib.sh = shared helpers); defectdojo-*.sh = tracker import/report
 policy/gate.env                  thresholds                        policy/exceptions/  per-repo, time-boxed waivers
+scripts/scan-ai.sh               AI agent checks (agents only)     scripts/ai_findings.py  their findings; tests/ unit tests
 smoke.config.env                 non-secret config                 bin/smokectl        operator CLI
 keys/                            signing PUBLIC key (pinned by the boundary)
 gcp/bootstrap.sh                 project, registries, WIF, KMS key, roles    gcp/defectdojo.sh  IAP rule, backup bucket/SA

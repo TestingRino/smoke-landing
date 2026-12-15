@@ -18,7 +18,7 @@ REP="$WORK/reports"; S="$REP/summary.json"; F="$REP/findings.json"
   echo "|---|---:|---:|---|"
   jq -r '.checks[] | "| \(.check) | \(.count) | \(if .max < 0 then "report only" else .max end) | \(.status) |"' "$S"
   echo
-  for kind in secret sast vuln misconfig; do
+  for kind in secret sast vuln misconfig ai; do
     n=$(jq --arg k "$kind" '[.[] | select(.kind==$k and .blocking)] | length' "$F")
     (( n == 0 )) && continue
     echo "<details><summary><b>$kind</b>: $n blocking</summary>"; echo
