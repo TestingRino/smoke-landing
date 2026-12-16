@@ -44,7 +44,7 @@ jq -n --arg repo "$OWNER/$REPO" --arg sha "$SHA" --arg verdict "$verdict" --argj
   --slurpfile ai "$REP/ai.json" \
   '{repo:$repo, commit:$sha, verdict:$verdict, checks:$checks, run:$run, evaluatedAt:$at, policyHash:$policy,
     ai:{applies:($ai[0].applies // false), agents:($ai[0].agents // []), factoryRepo:($ai[0].factoryRepo // null),
-        factoryCommit:($ai[0].factoryCommit // null)}}' > "$REP/summary.json"
+        factoryCommit:($ai[0].factoryCommit // null), models:($ai[0].models // [])}}' > "$REP/summary.json"
 "$(dirname "$0")/report.sh"
 out verdict "$verdict"
 out blocking "$(jq '[.[] | select(.blocking)] | length' "$REP/findings.json")"

@@ -5,14 +5,20 @@ inside the pinned Python image with no network and no third-party packages.
   plan   --src DIR --out plan.json
          Find agent cards (YAML files whose top-level `kind:` is AgentCard). No cards: the
          checks do not apply. Each card must sit at <factory root>/agents/<id>/card.yaml.
-         Also lists model files saved in formats that can run code when loaded.
-  report --plan plan.json --out-dir DIR --factory-repo R --factory-commit C
+  modelscan --src DIR --scanner modelscan.py --out models.json
+         Admit every model-like file (by name or by content) with the PINNED factory's
+         scanner (allowlist: safetensors, JSON configs, tokenizers; pickle, PyTorch zip,
+         HDF5, numpy, GGUF ... refused). Nothing is ever unpickled or loaded.
+  report --plan plan.json --out-dir DIR --factory-repo R --factory-commit C [--models models.json]
          Turn the factory command outputs written by scan-ai.sh into reports/ai.json.
+  dojo   --ai ai.json --out ai-dojo.json
+         DefectDojo "Generic Findings Import" document for the tracker (never the gate).
 
 Severity (policy/gate.env decides what blocks):
   HIGH    the agent cannot be checked, or is unsafe to load: invalid card (other than
           approvals), unregistered agent, missing or broken eval/red-team suite, a red-team
-          case that errors, a card outside the factory layout, an unsafe model file.
+          case that errors, a card outside the factory layout, a model file the pinned
+          scanner refuses, a model that does not pack, verify or produce a valid AIBOM.
   MEDIUM  behaviour failures against the agent's scripted (fake) model: tracked, not
           release evidence. The real evaluation and red team run inside the boundary.
   LOW     missing human approvals on cards: people decide those, never the gate.
@@ -20,6 +26,7 @@ Severity (policy/gate.env decides what blocks):
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -28,8 +35,6 @@ from pathlib import Path
 from typing import Any
 
 CARD_KIND = re.compile(r'^kind:\s*["\']?AgentCard["\']?\s*(#.*)?$', re.MULTILINE)
-# Serialization formats that execute code on load (pickle and its wrappers).
-UNSAFE_MODEL_EXT = {'.pkl', '.pickle', '.joblib', '.dill', '.pt', '.pth', '.ckpt'}
 TEST_PARTS = {'tests', 'test', 'fixtures', 'testdata'}
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__'}
 MAX_DETAIL = 600
@@ -73,16 +78,95 @@ def plan(src: Path) -> dict[str, Any]:
             findings.append(_finding('ai-card-layout', 'HIGH', 'Agent card outside the factory layout', rel,
                                      'Agent cards must live at <factory root>/agents/<id>/card.yaml so the '
                                      'gate can check them. A card it cannot check blocks.'))
-    if cards:
-        for p in _walk(src):
-            if p.suffix.lower() in UNSAFE_MODEL_EXT:
-                rel = p.relative_to(src).as_posix()
-                findings.append(_finding('ai-unsafe-model-file', 'HIGH', f'Unsafe model file format ({p.suffix})', rel,
-                                         'Pickle-based formats can run code when the model is loaded. Use '
-                                         'safetensors, GGUF or ONNX, or keep model weights out of the repo.'))
     return {'applies': bool(cards), 'cards': cards, 'testCards': test_cards,
             'roots': [{'root': r, 'agents': sorted(a)} for r, a in sorted(roots.items())],
             'findings': findings}
+
+
+def _load_scanner(path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location('pinned_modelscan', path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'cannot load {path}')
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod          # dataclasses need the module registered
+    spec.loader.exec_module(mod)
+    for name in ('is_model_like', 'admit'):
+        if not callable(getattr(mod, name, None)):
+            raise ImportError(f'{path} has no {name}()')
+    return mod
+
+
+def modelscan(src: Path, scanner: Path) -> dict[str, Any]:
+    '''Every regular file the pinned scanner calls model-like, with its admission result.'''
+    ms = _load_scanner(scanner)
+    files: list[dict[str, Any]] = []
+    for p in _walk(src):
+        if p.is_symlink() or not p.is_file():
+            continue                      # a clone holds files and symlinks; a link's target is walked itself
+        if ms.is_model_like(p):
+            res = ms.admit(p)
+            files.append({'path': p.relative_to(src).as_posix(), 'kind': str(res.kind),
+                          'problems': [str(x) for x in res.problems]})
+    return {'scanned': True, 'files': files}
+
+
+def model_scan_findings(doc: dict[str, Any] | None) -> list[dict[str, str]]:
+    if not doc or doc.get('scanned') is not True or not isinstance(doc.get('files'), list):
+        return [_finding('ai-modelscan-error', 'HIGH', 'Model file scan did not complete', '.',
+                         'The pinned model scanner did not produce a result. A scan that did not run '
+                         'is not a pass.', anchor='modelscan')]
+    found: list[dict[str, str]] = []
+    for f in doc['files']:
+        if f.get('problems'):
+            found.append(_finding('ai-model-file-refused', 'HIGH', f'Model file refused ({f.get("kind")})',
+                                  str(f.get('path')), '\n'.join(f['problems']) + '\nOnly safetensors weights, '
+                                  'JSON configs and tokenizer files are admitted; formats that can run code '
+                                  'when loaded (pickle, PyTorch .bin/.pt, joblib, Keras .h5, numpy) are refused.',
+                                  anchor=str(f.get('kind'))))
+    return found
+
+
+def model_findings(out: Path, root: str) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str]]:
+    '''models/<name>/ in a factory root: pack -> verify -> AIBOM with the pinned factory.'''
+    found: list[dict[str, str]] = []
+    built: list[dict[str, str]] = []
+    skipped: list[str] = []
+    mdir = out / 'models'
+    if not mdir.is_dir():
+        return found, built, skipped
+    for m in sorted(d for d in mdir.iterdir() if d.is_dir()):
+        name = m.name
+        loc = f'{root}/models/{name}' if root != '.' else f'models/{name}'
+        if (m / 'unbuilt').exists():
+            skipped.append(f'{loc}: pack/verify/AIBOM (no listed model file is in the repository)')
+            continue
+        for step, rule, title in (('pack', 'ai-model-pack', 'Model does not pack'),
+                                  ('verify', 'ai-model-verify', 'Packed model does not verify'),
+                                  ('aibom', 'ai-model-aibom', 'Model AIBOM could not be produced')):
+            rc = _rc(m / f'{step}.rc')
+            if rc != 0:
+                found.append(_finding(rule, 'HIGH', title, loc, f'exit {rc}\n{_tail(_read(m / f"{step}.txt"))}',
+                                      anchor=step))
+                break
+        else:
+            built.append({'model': loc, 'ref': _read(m / 'ref').strip(), 'aibom': f'aibom/{name}.cdx.json'})
+    return found, built, skipped
+
+
+def dojo(ai: dict[str, Any]) -> dict[str, Any]:
+    '''DefectDojo Generic Findings Import. Tracker only: it never decides the gate.'''
+    sev = {'CRITICAL': 'Critical', 'HIGH': 'High', 'MEDIUM': 'Medium', 'LOW': 'Low'}
+    out = []
+    for f in ai.get('findings') or []:
+        out.append({'title': f'AI agent: {f.get("title", "")}'[:500],
+                    'severity': sev.get(str(f.get('severity', '')).upper(), 'Info'),
+                    'description': f'{f.get("detail", "")}\n\nRule: {f.get("rule", "")}\n'
+                                   f'Checker: {ai.get("factoryRepo", "")}@{ai.get("factoryCommit", "")}',
+                    'file_path': str(f.get('location', '')),
+                    'vuln_id_from_tool': str(f.get('rule', '')),
+                    'unique_id_from_tool': f'{f.get("rule")}|{f.get("location")}|{f.get("anchor")}',
+                    'active': True, 'verified': False, 'static_finding': True, 'dynamic_finding': False})
+    return {'findings': out}
 
 
 def _read(p: Path) -> str:
@@ -198,10 +282,14 @@ def agent_findings(a: Path, root: str, agent: str) -> list[dict[str, str]]:
     return found
 
 
-def report(plan_doc: dict[str, Any], out_dir: Path, factory_repo: str, factory_commit: str) -> dict[str, Any]:
+def report(plan_doc: dict[str, Any], out_dir: Path, factory_repo: str, factory_commit: str,
+           models_doc: dict[str, Any] | None = None) -> dict[str, Any]:
     findings = list(plan_doc.get('findings') or [])
+    if plan_doc.get('applies'):
+        findings += model_scan_findings(models_doc)
     agents: list[str] = []
     skipped: list[str] = []
+    models: list[dict[str, str]] = []
     for i, r in enumerate(plan_doc.get('roots') or []):
         root, out = r['root'], out_dir / str(i)
         if not out.is_dir():
@@ -213,6 +301,10 @@ def report(plan_doc: dict[str, Any], out_dir: Path, factory_repo: str, factory_c
         findings += inventory_findings(out, root)
         if (out / 'inv.skipped').exists():
             skipped.append(f'{root}: inventory (not in the pinned factory)')
+        mf, mb, ms_ = model_findings(out, root)
+        findings += mf
+        models += mb
+        skipped += ms_
         for agent in r['agents']:
             a = out / 'agents' / agent
             agents.append(f'{root}/agents/{agent}' if root != '.' else f'agents/{agent}')
@@ -222,7 +314,8 @@ def report(plan_doc: dict[str, Any], out_dir: Path, factory_repo: str, factory_c
                 continue
             findings += agent_findings(a, root, agent)
     return {'applies': bool(plan_doc.get('applies')), 'factoryRepo': factory_repo,
-            'factoryCommit': factory_commit, 'agents': agents, 'skippedChecks': skipped,
+            'factoryCommit': factory_commit, 'agents': agents, 'models': models, 'skippedChecks': skipped,
+            'modelFiles': [f.get('path') for f in (models_doc or {}).get('files') or []],
             'testCards': plan_doc.get('testCards') or [],
             'findings': findings}
 
@@ -238,12 +331,31 @@ def main(argv: list[str]) -> int:
     r.add_argument('--out-dir', required=True, type=Path)
     r.add_argument('--factory-repo', default='')
     r.add_argument('--factory-commit', default='')
+    r.add_argument('--models', type=Path, help='modelscan output; missing or unreadable = HIGH')
     r.add_argument('--out', required=True, type=Path)
+    m = sub.add_parser('modelscan')
+    m.add_argument('--src', required=True, type=Path)
+    m.add_argument('--scanner', required=True, type=Path)
+    m.add_argument('--out', required=True, type=Path)
+    d = sub.add_parser('dojo')
+    d.add_argument('--ai', required=True, type=Path)
+    d.add_argument('--out', required=True, type=Path)
     args = ap.parse_args(argv)
     if args.cmd == 'plan':
         doc = plan(args.src)
+    elif args.cmd == 'modelscan':
+        doc = modelscan(args.src, args.scanner)
+    elif args.cmd == 'dojo':
+        doc = dojo(json.loads(args.ai.read_text()))
     else:
-        doc = report(json.loads(args.plan.read_text()), args.out_dir, args.factory_repo, args.factory_commit)
+        models_doc = None
+        if args.models is not None:
+            try:
+                models_doc = json.loads(args.models.read_text())
+            except (OSError, ValueError):
+                models_doc = None
+        doc = report(json.loads(args.plan.read_text()), args.out_dir, args.factory_repo, args.factory_commit,
+                     models_doc)
     args.out.write_text(json.dumps(doc, indent=2) + '\n')
     return 0
 

@@ -9,6 +9,10 @@
 #   - Checks run in a container with no network, against the scripted (fake) model each agent ships.
 #     No model endpoint, no keys, synthetic data only.
 #   - A card the gate cannot check, a missing suite or a crashed check is a HIGH finding (blocks).
+#   - Model files anywhere in the repo are admitted by the PINNED factory's content-based scanner
+#     (safetensors/JSON/tokenizers only; pickle, PyTorch, joblib, HDF5, numpy, GGUF refused). Each
+#     models/<name>/ whose files are in the repo is packed, verified and given a CycloneDX AIBOM
+#     (reports/aibom/), all with the pinned factory and no network. Signing happens later (sign-attest).
 #   - Opting out is not possible: `.smoke.yml` `agents: true` only makes "no cards found" an error.
 # Findings are classified by scripts/ai_findings.py; policy/gate.env decides what blocks.
 source "$(dirname "$0")/lib.sh"
@@ -51,6 +55,12 @@ git -C "$AI/factory" checkout --quiet --detach FETCH_HEAD
 [[ "$(git -C "$AI/factory" rev-parse HEAD)" == "$AI_FACTORY_COMMIT" ]] || die "pinned factory commit mismatch"
 ENGINE="$AI/factory/$AI_FACTORY_DIR"
 [[ -d "$ENGINE/src/agent_factory" && -f "$ENGINE/requirements.txt" ]] || die "pinned factory has no $AI_FACTORY_DIR/src"
+
+log "AI checks: admitting model files with the pinned scanner (no network)"
+cp "$ENGINE/src/agent_factory/release/modelscan.py" "$AI/modelscan.py" || die "pinned factory has no model scanner"
+py modelscan --src /src --scanner /ai/modelscan.py --out /ai/models.json \
+  || warn "model scan failed (recorded as a HIGH finding)"
+log "Model-like files: $(jq -r '.files | length' "$AI/models.json" 2>/dev/null || echo '?')"
 
 # Each factory root = the app's tree with the checker's engine swapped in from the pin.
 cp -a "$SRC" "$AI/src"; rm -rf "$AI/src/.git"
@@ -96,6 +106,31 @@ for card in agents/*/card.yaml; do
     echo $? > "$a/rtrun.rc"
   else : > "$a/rt.missing"; fi
 done
+# Models: pack -> verify -> AIBOM, only when the listed files are in the repo (definitions without
+# weights are recorded as skipped; the training pipeline packs those where the weights are).
+for def in models/*/model.yaml; do
+  [ -f "$def" ] || continue
+  n="$(basename "$(dirname "$def")")"; m="$O/models/$n"; mkdir -p "$m"
+  $PY - "$def" <<'PYEOF'
+import pathlib, sys, yaml
+p = pathlib.Path(sys.argv[1])
+try:
+    doc = yaml.safe_load(p.read_text()) or {}
+    files = [f.get('path') for f in (doc.get('files') or []) if isinstance(f, dict)]
+except Exception:
+    sys.exit(0)        # malformed: let `model pack` report it
+sys.exit(0 if not files or any((p.parent / f).exists() for f in files if isinstance(f, str)) else 10)
+PYEOF
+  if [ $? -eq 10 ]; then : > "$m/unbuilt"; continue; fi
+  L="/tmp/layout-$n"; rm -rf "$L"
+  $PY -m agent_factory model pack "models/$n" --out "$L" > "$m/pack.txt" 2>&1; echo $? > "$m/pack.rc"
+  [ "$(cat "$m/pack.rc")" = 0 ] || continue
+  tail -n 1 "$m/pack.txt" > "$m/ref"
+  $PY -m agent_factory model verify "$L" --ref "$(cat "$m/ref")" > "$m/verify.txt" 2>&1; echo $? > "$m/verify.rc"
+  [ "$(cat "$m/verify.rc")" = 0 ] || continue
+  $PY -m agent_factory model aibom "$L" --ref "$(cat "$m/ref")" --out "$m/aibom.cdx.json" > "$m/aibom.txt" 2>&1
+  echo $? > "$m/aibom.rc"
+done
 RUN
 
 i=0
@@ -107,6 +142,13 @@ while IFS= read -r root; do
 done < <(jq -r '.roots[].root' "$AI/plan.json")
 
 py report --plan /ai/plan.json --out-dir /ai/out --factory-repo "$AI_FACTORY_REPO" \
-  --factory-commit "$AI_FACTORY_COMMIT" --out /ai/ai.json
+  --factory-commit "$AI_FACTORY_COMMIT" --models /ai/models.json --out /ai/ai.json
 cp "$AI/ai.json" "$REP/ai.json"
+py dojo --ai /ai/ai.json --out /ai/ai-dojo.json && cp "$AI/ai-dojo.json" "$REP/ai-dojo.json" \
+  || warn "could not write the DefectDojo copy of the AI findings (tracker only)"
+# AIBOMs of the models packed above travel with the gate reports (and are attested later)
+for b in "$AI"/out/*/models/*/aibom.cdx.json; do
+  [[ -f "$b" ]] || continue
+  mkdir -p "$REP/aibom"; cp "$b" "$REP/aibom/$(basename "$(dirname "$b")").cdx.json"
+done
 log "AI checks: $(jq -r '.agents | length' "$REP/ai.json") agent(s), $(jq '.findings | length' "$REP/ai.json") finding(s)"
