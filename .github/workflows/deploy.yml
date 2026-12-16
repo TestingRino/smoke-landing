@@ -48,6 +48,8 @@ jobs:
         run: scripts/resolve.sh
       - name: Source scans (gitleaks, semgrep, trivy fs)
         run: scripts/scan.sh
+      - name: AI agent checks (agents only)
+        run: scripts/scan-ai.sh
       - name: Build image
         run: scripts/build.sh
       - name: Image scan + SBOM (trivy, syft)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Record this run's scanner reports in DefectDojo (findings tracker). NEVER affects the gate verdict:
 # every failure is a ::warning:: and the script always exits 0.
-#   defectdojo-import.sh gate   gitleaks, semgrep, trivy-fs, trivy-image   ($WORK/reports)
+#   defectdojo-import.sh gate   gitleaks, semgrep, trivy-fs, trivy-image, ai-agent-checks ($WORK/reports)
 #   defectdojo-import.sh dast   zap-staging                                ($WORK/zap/zap.xml)
 # Product = <repo>, product type = $DEFECTDOJO_PRODUCT_TYPE, engagement = $DEFECTDOJO_ENGAGEMENT (type CI/CD).
 # Each tool is one test, re-imported every run: fixed findings are closed, new ones appear as new.
@@ -27,7 +27,8 @@ main() {
     gate) reports=("$WORK/reports/gitleaks.json|Gitleaks Scan|gitleaks"
                    "$WORK/reports/semgrep.json|Semgrep JSON Report|semgrep"
                    "$WORK/reports/trivy-fs.json|Trivy Scan|trivy-fs"
-                   "$WORK/reports/trivy-image.json|Trivy Scan|trivy-image") ;;
+                   "$WORK/reports/trivy-image.json|Trivy Scan|trivy-image"
+                   "$WORK/reports/ai-dojo.json|Generic Findings Import|ai-agent-checks") ;;
     dast) reports=("$WORK/zap/zap.xml|ZAP Scan|zap-staging") ;;
     *) warn "defectdojo-import.sh: mode must be gate|dast"; return 0 ;;
   esac

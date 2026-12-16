@@ -11,6 +11,7 @@ Make a folder named exactly after the repo and add any of these files:
 | `<repo>/gitleaksignore` | gitleaks fingerprints, one per line (from the gate report artifact) | suppress specific secret findings |
 | `<repo>/trivyignore` | CVE / misconfig IDs, one per line, `#` comments allowed | suppress vulns/misconfigs |
 | `<repo>/semgrep-exclude-rules.txt` | semgrep rule IDs, one per line | skip those rules |
+| `<repo>/ai-ignore` | `<fp> exp:YYYY-MM-DD  # why`, one per line (fp from the gate issue) | waive specific AI agent findings until the date; lines without a valid future `exp:` waive nothing |
 
 Each exception should have a comment explaining why, and get reviewed in a PR.
 

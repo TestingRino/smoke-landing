@@ -15,6 +15,8 @@ checks=(
   "vuln_high|.kind==\"vuln\" and .severity==\"HIGH\" and (\$unfixed or .fixed != \"\")|$MAX_VULN_HIGH"
   "misconfig_critical|.kind==\"misconfig\" and .severity==\"CRITICAL\"|$MAX_MISCONFIG_CRITICAL"
   "misconfig_high|.kind==\"misconfig\" and .severity==\"HIGH\"|$MAX_MISCONFIG_HIGH"
+  "ai_high|.kind==\"ai\" and (.severity==\"HIGH\" or .severity==\"CRITICAL\")|${MAX_AI_HIGH:-0}"
+  "ai_medium|.kind==\"ai\" and .severity==\"MEDIUM\"|${MAX_AI_MEDIUM:--1}"
 )
 unfixed=$([[ "$VULN_COUNT_UNFIXED" == true ]] && echo true || echo false)
 
@@ -39,7 +41,10 @@ jq -n --arg repo "$OWNER/$REPO" --arg sha "$SHA" --arg verdict "$verdict" --argj
   --arg run "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
   --arg at "$(date -u +%FT%TZ)" \
   --arg policy "$(sha256sum "$SMOKE_ROOT/policy/gate.env" | cut -c1-16)" \
-  '{repo:$repo, commit:$sha, verdict:$verdict, checks:$checks, run:$run, evaluatedAt:$at, policyHash:$policy}' > "$REP/summary.json"
+  --slurpfile ai "$REP/ai.json" \
+  '{repo:$repo, commit:$sha, verdict:$verdict, checks:$checks, run:$run, evaluatedAt:$at, policyHash:$policy,
+    ai:{applies:($ai[0].applies // false), agents:($ai[0].agents // []), factoryRepo:($ai[0].factoryRepo // null),
+        factoryCommit:($ai[0].factoryCommit // null), models:($ai[0].models // [])}}' > "$REP/summary.json"
 "$(dirname "$0")/report.sh"
 out verdict "$verdict"
 out blocking "$(jq '[.[] | select(.blocking)] | length' "$REP/findings.json")"
