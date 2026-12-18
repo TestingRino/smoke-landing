@@ -1,5 +1,5 @@
 # AIDeployFramework (TestingRino/AIDeployFramework): synthetic test fixtures in git history.
-# None of these is a live credential. Gate issues: TestingRino/AIDeployFramework#10 to #15.
+# None of these is a live credential. Gate issues: TestingRino/AIDeployFramework#10 to #15 and #17 to #22.
 # History is not rewritten (no force-push), so these fingerprints stay until reviewed here.
 
 # tests/tools/test_gitlab_lab_devsecops.py:17-19 are made-up GitLab tokens ("glpat-synthetic...")
@@ -13,3 +13,16 @@
 # string ("api: db01.corp.internal") that config_diff must flag; gitleaks reads "api:" as a key name.
 c2b5e0ab15489104f026fcd697aa3b9b89a471d6:tests/tools/test_config_diff.py:generic-api-key:24
 b7b6f6cbd41426b27b949730366f21ea491084a8:devsecops/tests/test_config_diff.py:generic-api-key:26
+
+# tests/tools/test_airgap_kit.py:589-593 are docker config.json "auths" fixtures for the registry
+# credential lookup tests: base64 of "user:" plus a 5-character placeholder, for made-up registry hosts.
+# Gate issues: TestingRino/AIDeployFramework#17 to #22.
+b9b7ad029bfb3bb4b139962b327b3aea28bf4a25:tests/tools/test_airgap_kit.py:generic-api-key:589
+b9b7ad029bfb3bb4b139962b327b3aea28bf4a25:tests/tools/test_airgap_kit.py:generic-api-key:590
+b9b7ad029bfb3bb4b139962b327b3aea28bf4a25:tests/tools/test_airgap_kit.py:generic-api-key:591
+bed74438ebd802abb04183b8d9ef3ffc6e6d3b3d:tests/tools/test_airgap_kit.py:generic-api-key:592
+bed74438ebd802abb04183b8d9ef3ffc6e6d3b3d:tests/tools/test_airgap_kit.py:generic-api-key:593
+
+# tests/services/modelserver/test_modelserver_api.py:22 is a sentinel string ("synthetic-...") that the
+# model server tests check never appears in a log or an error message.
+3e030461438ca5992d0cb52e7a279d9923333418:tests/services/modelserver/test_modelserver_api.py:generic-api-key:22
